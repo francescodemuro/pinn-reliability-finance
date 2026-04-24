@@ -29,8 +29,6 @@ This explains why **residual heatmaps and error heatmaps exhibit similar geometr
 
 ---
 
-## 📊 Example Result
-
 ## 📊 Error Comparison
 
 | Baseline | Improved |
