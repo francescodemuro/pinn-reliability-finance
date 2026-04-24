@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Build
+*.egg-info/
+
+# Outputs (IMPORTANT)
+outputs/
+
+# Zip / temp
+*.zip
+
+# OS
+.DS_Store
+Thumbs.db

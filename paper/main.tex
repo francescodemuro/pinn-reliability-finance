@@ -1,0 +1,554 @@
+\documentclass[11pt,a4paper]{article}
+
+% =========================================================
+% Packages
+% =========================================================
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{amsmath, amssymb, amsthm, amsfonts}
+\usepackage{geometry}
+\geometry{margin=1in}
+\usepackage{setspace}
+\onehalfspacing
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{bm}
+\usepackage{subcaption}
+\usepackage{caption}
+\usepackage{enumitem}
+
+\graphicspath{{figures/}}
+
+% =========================================================
+% Theorem environments
+% =========================================================
+\newtheorem{proposition}{Proposition}[section]
+\newtheorem{remark}{Remark}[section]
+\newtheorem{definition}{Definition}[section]
+
+% =========================================================
+% Title
+% =========================================================
+\title{\textbf{When Low PINN Loss Misleads:}\\
+A Posteriori Reliability Diagnostics for Option-Pricing PDEs}
+
+\author{Francesco Demuro}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Physics-Informed Neural Networks (PINNs) have recently emerged as a flexible framework for solving partial differential equations in scientific computing and quantitative finance. In derivative pricing, PINNs are attractive because they allow the governing pricing PDE to be embedded directly into the training objective. However, an important reliability question remains: does a low PINN loss actually imply that the learned function is a good approximation of the true pricing solution?
+
+This paper studies this question in the context of option-pricing PDEs. We show that residual-based convergence alone can be misleading: a PINN may display moderate or decreasing PDE residuals while still producing significant pricing errors in relevant regions of the domain. To address this issue, we propose an a posteriori reliability framework that combines PDE residual statistics, terminal-condition error, no-arbitrage violations, and Greek instability into a composite diagnostic score.
+
+Using the Black--Scholes equation as a controlled benchmark, we compare a baseline PINN and an improved PINN architecture. The improved model reduces the mean absolute pricing error from $3.3571$ to $0.7690$ and the reliability score from $16.3498$ to $4.1759$. The resulting evidence suggests that the proposed reliability indicator captures meaningful information about solution quality beyond raw training loss. The analysis also shows that pricing and residual errors exhibit structured spatial patterns, especially around the at-the-money region, where the payoff non-smoothness creates a challenging approximation regime.
+
+The results support the use of a posteriori diagnostics as a necessary complement to residual minimization when applying PINNs to financial PDEs, especially in settings where analytical solutions are not available.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =========================================================
+\section{Introduction}
+% =========================================================
+
+Physics-Informed Neural Networks (PINNs) have become an increasingly popular tool for approximating solutions of partial differential equations. Their main idea is simple and powerful: instead of solving a PDE by discretizing the domain through a traditional numerical grid, one represents the unknown solution by a neural network and trains it to satisfy the governing differential equation and the relevant boundary or terminal conditions.
+
+This approach is particularly attractive in quantitative finance. Many classical derivative pricing problems admit PDE formulations, and these PDEs can become difficult to solve numerically when the dimension of the state space increases, when coefficients become stochastic, or when repeated pricing is required over large parameter domains. PINNs therefore appear to offer a natural bridge between financial mathematics, numerical analysis, and modern machine learning.
+
+However, the practical reliability of PINNs remains a subtle issue. In many applications, a trained PINN is evaluated primarily by inspecting its training loss, which usually combines a PDE residual term and a boundary or terminal-condition term. The implicit assumption is that a small loss indicates that the neural approximation is close to the true PDE solution. This assumption is tempting, but it is not automatically valid.
+
+The purpose of this paper is to investigate this gap between loss convergence and solution accuracy in option-pricing PDEs. More precisely, we ask the following question:
+
+\begin{quote}
+Does a low PINN loss provide sufficient evidence that the learned pricing function is reliable?
+\end{quote}
+
+Our answer is negative. A low or moderate residual loss may fail to detect localized errors, systematic biases, or instability in derivatives of the learned solution. This is especially important in finance, where the usefulness of a pricing model depends not only on the accuracy of prices, but also on the stability of sensitivities such as Delta and Gamma.
+
+The central contribution of this work is the construction of an a posteriori reliability indicator for PINNs applied to financial PDEs. The indicator is designed to be evaluated after training and does not require access to the true solution. It combines several diagnostic components:
+\begin{itemize}
+    \item the mean absolute PDE residual;
+    \item the variance of the PDE residual;
+    \item the terminal-condition error;
+    \item violations of no-arbitrage conditions;
+    \item local instability of Greeks.
+\end{itemize}
+
+The motivation is that no single diagnostic is sufficient on its own. A PDE residual may be small on average but highly concentrated in a specific region. A model may fit the terminal condition well but produce unstable Greeks. A pricing surface may appear visually plausible but violate monotonicity or convexity. A more meaningful reliability assessment should therefore combine several structural checks.
+
+We test this idea on the Black--Scholes PDE for a European call option. This is a useful benchmark because the exact solution is known, which allows the reliability diagnostics to be compared against true pricing errors. We train two PINN models: a baseline PINN and an improved PINN using input/output scaling and stronger terminal-condition enforcement. The improved model has lower pricing error and also a significantly lower reliability score, suggesting that the proposed indicator captures meaningful information about solution quality.
+
+The paper is organized as follows. Section~2 recalls the Black--Scholes PDE and explains why option-pricing problems are a natural testbed for PINN reliability. Section~3 describes the PINN formulation. Section~4 explains why residual loss alone is not a reliable proxy for global solution accuracy. Section~5 introduces the proposed a posteriori reliability indicator. Section~6 presents the numerical experiments and graphical results. Section~7 discusses the interpretation of the heatmaps and the limitations of the approach. Section~8 concludes.
+
+% =========================================================
+\section{Financial PDE Setup}
+% =========================================================
+
+We consider the pricing of a European call option under the Black--Scholes framework. Let $S>0$ denote the underlying asset price, $K>0$ the strike, $r$ the risk-free interest rate, $\sigma>0$ the volatility, and $\tau = T-t$ the time to maturity.
+
+The option price $V(S,\tau)$ satisfies the Black--Scholes PDE written in time-to-maturity form:
+\begin{equation}
+- \frac{\partial V}{\partial \tau}
++ rS \frac{\partial V}{\partial S}
++ \frac{1}{2}\sigma^2 S^2 \frac{\partial^2 V}{\partial S^2}
+- rV = 0.
+\label{eq:bs_pde}
+\end{equation}
+
+The terminal condition at maturity is
+\begin{equation}
+V(S,0) = \max(S-K,0).
+\label{eq:terminal_condition}
+\end{equation}
+
+The availability of a closed-form Black--Scholes formula makes this setting particularly useful for reliability analysis. In more complex models, such as Heston or high-dimensional basket options, the exact solution may be unavailable or computationally expensive. In Black--Scholes, however, one can directly compare the neural approximation with the exact solution and determine whether a diagnostic indicator actually reflects true error.
+
+The Black--Scholes call price is given by
+\begin{equation}
+C(S,\tau)
+=
+S N(d_1) - K e^{-r\tau} N(d_2),
+\end{equation}
+where
+\begin{equation}
+d_1 =
+\frac{\log(S/K) + \left(r+\frac{1}{2}\sigma^2\right)\tau}
+{\sigma\sqrt{\tau}},
+\qquad
+d_2 = d_1 - \sigma\sqrt{\tau},
+\end{equation}
+and $N(\cdot)$ denotes the standard normal cumulative distribution function.
+
+Although Black--Scholes is analytically tractable, it still contains features that are challenging for neural approximations. The terminal payoff is not differentiable at $S=K$, and this lack of smoothness affects the behavior of the solution close to maturity. Moreover, option sensitivities such as Gamma are largest around the at-the-money region, where $S \approx K$. This makes the problem a useful controlled setting for studying localized errors and structured approximation failures.
+
+% =========================================================
+\section{PINN Formulation}
+% =========================================================
+
+A PINN approximates the unknown pricing function $V(S,\tau)$ by a neural network $V_\theta(S,\tau)$ depending on trainable parameters $\theta$. The network is trained by penalizing violations of the PDE and of the terminal condition.
+
+For the Black--Scholes PDE, define the residual operator
+\begin{equation}
+\mathcal{R}_{BS}[V_\theta](S,\tau)
+=
+- \partial_\tau V_\theta
++ rS \partial_S V_\theta
++ \frac{1}{2}\sigma^2 S^2 \partial_{SS}V_\theta
+- rV_\theta.
+\label{eq:bs_residual}
+\end{equation}
+
+The PDE loss is then
+\begin{equation}
+\mathcal{L}_{PDE}(\theta)
+=
+\frac{1}{N_{PDE}}
+\sum_{i=1}^{N_{PDE}}
+\left|
+\mathcal{R}_{BS}[V_\theta](S_i,\tau_i)
+\right|^2,
+\end{equation}
+where $(S_i,\tau_i)$ are collocation points sampled in the interior of the domain.
+
+The terminal-condition loss is
+\begin{equation}
+\mathcal{L}_{T}(\theta)
+=
+\frac{1}{N_T}
+\sum_{j=1}^{N_T}
+\left|
+V_\theta(S_j,0) - \max(S_j-K,0)
+\right|^2.
+\end{equation}
+
+The total training objective is
+\begin{equation}
+\mathcal{L}(\theta)
+=
+\lambda_{PDE}\mathcal{L}_{PDE}(\theta)
++
+\lambda_T\mathcal{L}_T(\theta),
+\label{eq:pinn_loss}
+\end{equation}
+where $\lambda_{PDE}$ and $\lambda_T$ control the relative weight of the PDE and terminal-condition terms.
+
+At first glance, minimizing \eqref{eq:pinn_loss} seems to provide a natural way to obtain a pricing function consistent with the Black--Scholes equation. However, the central issue studied in this paper is that the training loss is only a partial measure of solution quality. It evaluates the residual at finite points, depends on the sampling distribution, and does not necessarily control global approximation error or the stability of derivatives.
+
+This distinction is crucial in finance. A model may produce a small PDE residual at sampled points while generating inaccurate prices in regions that are under-sampled or difficult to approximate. It may also produce visually reasonable prices but unstable Greeks, which would limit its practical usefulness for hedging or risk management.
+
+% =========================================================
+\section{Why Low Residual Loss Can Mislead}
+% =========================================================
+
+The main conceptual point of this paper is that residual minimization is not the same as solution verification. In classical numerical analysis, one usually studies consistency, stability, and convergence. For PINNs, however, the optimization objective is often treated as a proxy for correctness. This can be misleading.
+
+\begin{proposition}
+A small empirical PINN residual on a finite set of collocation points does not imply uniform convergence of the neural approximation to the true PDE solution.
+\end{proposition}
+
+\begin{proof}[Sketch]
+The empirical residual loss controls the PDE residual only at the sampled collocation points. Let $\Omega$ denote the full domain and let $\{x_i\}_{i=1}^N \subset \Omega$ be the set of sampled points. A neural function $V_\theta$ may satisfy
+\[
+\mathcal{R}_{BS}[V_\theta](x_i) \approx 0
+\]
+for all sampled points $x_i$, while still deviating from the true solution in regions of $\Omega$ that are sparsely sampled or difficult to approximate.
+
+Moreover, even if the residual is small on average, localized residual concentrations may remain. These localized regions can produce large pricing errors without significantly increasing the global empirical loss. Therefore, empirical residual minimization does not provide a uniform error bound on $V_\theta - V$ over the full domain.
+\end{proof}
+
+\begin{remark}
+The proposition does not say that residual minimization is useless. Rather, it shows that residual minimization alone is not a complete reliability certificate. A trained PINN should be assessed using additional a posteriori diagnostics.
+\end{remark}
+
+In option pricing, this issue is particularly important near the strike and close to maturity. The terminal payoff has a kink at $S=K$, and this creates a region where the solution has strong curvature. Smooth neural networks can approximate such behavior, but they may require sufficient capacity, appropriate scaling, and suitable sampling. Otherwise, the model may achieve acceptable average loss while remaining inaccurate in precisely the financially important region.
+
+A second issue is that the PDE residual and the pricing error measure different objects. The residual measures whether the learned function approximately satisfies the differential equation. The pricing error measures the distance between the learned function and the true solution. Without appropriate stability estimates or boundary control, a small residual does not automatically imply a small solution error.
+
+This motivates the construction of a broader diagnostic framework.
+
+% =========================================================
+\section{A Posteriori Reliability Indicator}
+% =========================================================
+
+We now introduce the proposed a posteriori reliability indicator. The goal is not to replace the PINN loss during training, but to provide a diagnostic tool after training. The indicator is designed to identify whether a learned pricing function appears reliable based on structural information that is available even when the exact solution is unknown.
+
+Let $V_\theta$ be a trained PINN approximation. We define a composite reliability score
+\begin{equation}
+\mathcal{I}(V_\theta)
+=
+w_1 I_{PDE}^{mean}
++
+w_2 I_{PDE}^{var}
++
+w_3 I_T
++
+w_4 I_{\Delta}
++
+w_5 I_{\Gamma}
++
+w_6 I_{G},
+\label{eq:reliability_score}
+\end{equation}
+where the weights $w_i$ are non-negative. In the numerical experiments, all weights are set equal to one.
+
+The first component is the mean absolute PDE residual:
+\begin{equation}
+I_{PDE}^{mean}
+=
+\mathbb{E}_{(S,\tau)}
+\left[
+\left|
+\mathcal{R}_{BS}[V_\theta](S,\tau)
+\right|
+\right].
+\end{equation}
+
+This measures the average violation of the governing equation.
+
+The second component is the variance of the PDE residual:
+\begin{equation}
+I_{PDE}^{var}
+=
+\operatorname{Var}_{(S,\tau)}
+\left(
+\mathcal{R}_{BS}[V_\theta](S,\tau)
+\right).
+\end{equation}
+
+The variance term is important because a low average residual may hide localized failure modes. A model whose residual is small everywhere is more reliable than a model whose residual is small on average but highly concentrated in specific regions.
+
+The third component measures terminal-condition consistency:
+\begin{equation}
+I_T
+=
+\mathbb{E}_{S}
+\left[
+\left|
+V_\theta(S,0) - \max(S-K,0)
+\right|
+\right].
+\end{equation}
+
+The fourth and fifth components are no-arbitrage diagnostics. For a European call option, the price should be increasing and convex in the underlying:
+\begin{equation}
+\Delta = \frac{\partial V}{\partial S} \geq 0,
+\qquad
+\Gamma = \frac{\partial^2 V}{\partial S^2} \geq 0.
+\end{equation}
+
+We therefore define
+\begin{equation}
+I_{\Delta}
+=
+\mathbb{E}
+\left[
+\max(-\partial_S V_\theta,0)
+\right],
+\end{equation}
+and
+\begin{equation}
+I_{\Gamma}
+=
+\mathbb{E}
+\left[
+\max(-\partial_{SS} V_\theta,0)
+\right].
+\end{equation}
+
+Finally, the sixth component measures local Greek instability near the strike:
+\begin{equation}
+I_G
+=
+\operatorname{Var}(\Delta_\theta)
++
+\operatorname{Var}(\Gamma_\theta)
+\quad
+\text{for } S \in [0.9K,1.1K].
+\end{equation}
+
+This term reflects the fact that the at-the-money region is often the most delicate part of the domain. It is also highly relevant in practice, because Delta and Gamma are central quantities in hedging and risk management.
+
+\begin{proposition}
+The reliability indicator $\mathcal{I}(V_\theta)$ contains strictly more diagnostic information than the PDE residual mean alone.
+\end{proposition}
+
+\begin{proof}[Sketch]
+The PDE residual mean captures only the average size of the PDE violation. The proposed indicator includes this term, but also adds residual variance, terminal-condition error, no-arbitrage violations, and Greek instability. Therefore, two models with similar average residual may be distinguished by the additional components. In particular, a model with localized residual spikes, unstable Greeks, or boundary inconsistency can receive a larger reliability score even if its average residual is moderate.
+\end{proof}
+
+The purpose of the indicator is not to provide a rigorous error bound. Instead, it provides a structured diagnostic summary that is more informative than raw loss values. In applications where the exact solution is unavailable, such a diagnostic may help identify suspicious approximations before they are used in pricing or risk systems.
+
+% =========================================================
+\section{Numerical Experiments}
+% =========================================================
+
+We now present numerical experiments for the Black--Scholes PDE. The benchmark parameters are:
+\[
+K = 100, \qquad r = 0.03, \qquad \sigma = 0.20.
+\]
+
+The computational domain is
+\[
+S \in [50,150], \qquad \tau \in [0.01,1].
+\]
+
+Two PINN models are compared. The first is a baseline PINN trained directly on the raw inputs $(S,\tau)$. The second is an improved PINN using input scaling $S/K$, output scaling by $K$, a larger hidden dimension, and stronger terminal-condition enforcement. Both models use smooth activation functions to allow automatic differentiation of first and second derivatives.
+
+\subsection{Baseline and Improved PINN Comparison}
+
+Table~\ref{tab:comparison} reports the pricing errors and reliability scores for the two models.
+
+\begin{table}[H]
+\centering
+\caption{Comparison between baseline and improved PINNs.}
+\label{tab:comparison}
+\begin{tabular}{lcccc}
+\toprule
+Model & MAE & RMSE & Max Error & Reliability Score \\
+\midrule
+Baseline PINN & 3.3571 & 5.9547 & 22.7909 & 16.3498 \\
+Improved PINN & 0.7690 & 1.2736 & 7.1507 & 4.1759 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The improved PINN substantially reduces both the true pricing error and the proposed reliability score. In particular, the MAE decreases from $3.3571$ to $0.7690$, while the reliability score decreases from $16.3498$ to $4.1759$. This suggests that the proposed diagnostic captures meaningful information about the quality of the learned pricing function beyond raw training loss.
+
+\subsection{Pricing Error Heatmaps}
+
+Figure~\ref{fig:error_baseline} shows the absolute pricing error for the baseline PINN.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{error_heatmap_baseline.png}
+\caption{Absolute pricing error heatmap for the baseline PINN.}
+\label{fig:error_baseline}
+\end{figure}
+
+The baseline model displays large errors in the high-$S$ region. The maximum error reaches approximately $22.79$, indicating that the learned pricing function is not reliable across the full domain.
+
+Figure~\ref{fig:error_improved} shows the corresponding heatmap for the improved PINN.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{error_heatmap_improved.png}
+\caption{Absolute pricing error heatmap for the improved PINN.}
+\label{fig:error_improved}
+\end{figure}
+
+The improved model has a substantially lower error scale. Nevertheless, the error is not uniformly distributed. A structured region remains visible near the at-the-money zone and for larger values of the underlying.
+
+The residual and error heatmaps reveal a strikingly structured spatial pattern, with pronounced concentration around the at-the-money region ($S \approx K$). Rather than exhibiting random fluctuations, the approximation error appears to follow a coherent geometry across the domain.
+
+This phenomenon can be qualitatively attributed to the non-smooth nature of the terminal payoff, which introduces a kink at $S=K$. Such singular behavior propagates backward in time and challenges neural approximations relying on smooth activation functions. As a result, the PINN exhibits systematic approximation bias in regions characterized by high curvature of the true solution.
+
+Interestingly, the observed pattern suggests that the model's failure is not uniformly distributed, but instead reflects intrinsic difficulties tied to the structure of the underlying PDE and its boundary conditions. This observation supports the idea that global loss values alone may obscure localized failure modes, thereby motivating the need for more refined a posteriori diagnostic tools.
+
+We conjecture that such structured error patterns may be a general feature of PINNs applied to financial PDEs with non-smooth terminal conditions, and that they could serve as a diagnostic signature of insufficient representational capacity, suboptimal sampling, or inadequate loss balancing.
+
+\subsection{PDE Residual Heatmaps}
+
+Figure~\ref{fig:residual_baseline} shows the absolute PDE residual heatmap for the baseline model.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{residual_heatmap_baseline.png}
+\caption{Absolute PDE residual heatmap for the baseline PINN.}
+\label{fig:residual_baseline}
+\end{figure}
+
+Figure~\ref{fig:residual_improved} shows the corresponding residual heatmap for the improved PINN.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{residual_heatmap_improved.png}
+\caption{Absolute PDE residual heatmap for the improved PINN.}
+\label{fig:residual_improved}
+\end{figure}
+
+The residual heatmap is especially informative because it reveals where the PDE constraint is not being satisfied uniformly. In the improved model, the mean absolute residual is lower than in the baseline model, but the residual still exhibits a structured distribution. This reinforces the idea that inspecting the residual spatially provides more information than reporting a single scalar loss.
+
+\subsection{Reliability Diagnostic Components}
+
+Figure~\ref{fig:components} displays the diagnostic components for the improved PINN.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{reliability_components.png}
+\caption{Reliability diagnostic components for the improved PINN.}
+\label{fig:components}
+\end{figure}
+
+The dominant components are the PDE residual variance and the mean absolute PDE residual. The terminal error is lower but still non-negligible. No-arbitrage violations are close to zero, suggesting that the learned surface is largely consistent with monotonicity and convexity requirements. Greek instability is also relatively small, but it remains relevant because Greek behavior is critical in financial applications.
+
+\subsection{Reliability Score and True Error}
+
+Figure~\ref{fig:score_comparison} compares the reliability score of the baseline and improved models.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{reliability_score_comparison.png}
+\caption{A posteriori reliability score comparison between baseline and improved PINNs.}
+\label{fig:score_comparison}
+\end{figure}
+
+The improved PINN has a reliability score approximately four times smaller than that of the baseline model. This is consistent with the reduction in pricing error shown in Table~\ref{tab:comparison}.
+
+Figures~\ref{fig:rel_mae} and~\ref{fig:rel_rmse} show the relationship between the reliability score and true pricing error.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{reliability_vs_mae.png}
+\caption{Reliability score versus true pricing error measured by MAE.}
+\label{fig:rel_mae}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{reliability_vs_rmse.png}
+\caption{Reliability score versus true pricing error measured by RMSE.}
+\label{fig:rel_rmse}
+\end{figure}
+
+Although the experiment compares only two models, the pattern is clear: the model with the lower reliability score also has substantially lower MAE and RMSE. This supports the interpretation of the reliability indicator as an a posteriori proxy for solution quality.
+
+A more extensive empirical study would include multiple architectures, random seeds, collocation strategies, and loss-weighting configurations. Nevertheless, the present results demonstrate the basic principle: reliability diagnostics can distinguish between PINN approximations of different quality even before relying on analytical ground truth.
+
+% =========================================================
+\section{Discussion}
+% =========================================================
+
+The results show that PINN reliability cannot be assessed solely by inspecting training loss. In the baseline model, the pricing error is large and spatially structured. In the improved model, both the true error and the reliability score decrease significantly. This suggests that a posteriori diagnostics can provide useful information about learned solutions.
+
+One of the most important observations is that errors are not random. They tend to concentrate in regions with financial and mathematical significance, such as the at-the-money region and areas with strong curvature. This matters because these are precisely the regions where accurate sensitivities are most important.
+
+The proposed reliability indicator is not intended to be a rigorous proof of correctness. Rather, it is a practical diagnostic tool. Its value lies in combining several checks that reflect different aspects of solution quality. A model that satisfies the PDE on average but violates convexity or produces unstable Greeks should be treated with caution. Similarly, a model with a low terminal error but highly concentrated residuals may still be unreliable.
+
+The inclusion of no-arbitrage diagnostics is particularly important in finance. A learned pricing surface should respect monotonicity and convexity conditions. These conditions are not merely mathematical preferences; they reflect economic consistency. Violations may indicate that the model could produce misleading hedges or arbitrage-inconsistent prices.
+
+The use of Greek instability as a diagnostic is also important. In many financial applications, the derivative of the pricing function is as important as the price itself. A pricing model that gives acceptable values but unstable Greeks may be unsuitable for risk management.
+
+A limitation of the present study is that it focuses on the Black--Scholes PDE. This is intentional, because the analytical solution allows us to validate the proposed diagnostic against true errors. The next natural step is to apply the same framework to models where exact solutions are unavailable or more expensive to compute, such as Heston, local volatility models, basket options, and high-dimensional PDEs.
+
+Another limitation is that the current reliability score uses equal weights for all components. In practice, the weights could be calibrated depending on the application. For example, a risk-management system may assign greater weight to Greek stability, while a pricing engine may emphasize PDE residual and boundary consistency.
+
+Despite these limitations, the main conclusion is robust: a posteriori diagnostics provide a necessary complement to PINN training loss in financial PDE applications.
+
+% =========================================================
+\section{Conclusion}
+% =========================================================
+
+This paper studied the reliability of Physics-Informed Neural Networks for option-pricing PDEs. The central message is that low PINN loss can be misleading. A small or moderate residual does not necessarily imply that the learned pricing function is globally accurate, economically consistent, or stable in its sensitivities.
+
+To address this issue, we proposed an a posteriori reliability indicator combining PDE residual statistics, terminal-condition error, no-arbitrage violations, and Greek instability. Using the Black--Scholes equation as a controlled benchmark, we showed that the proposed indicator decreases when the true pricing error decreases. The improved PINN reduced the MAE from $3.3571$ to $0.7690$ and the reliability score from $16.3498$ to $4.1759$.
+
+The heatmap analysis further revealed that PINN errors can display structured spatial patterns rather than random fluctuations. These patterns appear connected to the geometry of the PDE, the non-smooth terminal payoff, and the high-curvature at-the-money region.
+
+The broader implication is that PINNs should not be evaluated solely through training loss. In financial applications, where errors may directly affect pricing, hedging, and risk management, reliability diagnostics are essential. Future work should extend this framework to stochastic volatility models, high-dimensional derivatives, adaptive collocation schemes, and theoretically grounded error indicators.
+
+\newpage
+
+% =========================================================
+\begin{thebibliography}{99}
+
+\bibitem{blackscholes}
+Black, F., and Scholes, M. (1973).
+The pricing of options and corporate liabilities.
+\textit{Journal of Political Economy}.
+
+\bibitem{merton}
+Merton, R. C. (1973).
+Theory of rational option pricing.
+\textit{Bell Journal of Economics and Management Science}.
+
+\bibitem{heston}
+Heston, S. L. (1993).
+A closed-form solution for options with stochastic volatility with applications to bond and currency options.
+\textit{Review of Financial Studies}.
+
+\bibitem{raissi}
+Raissi, M., Perdikaris, P., and Karniadakis, G. E. (2019).
+Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations.
+\textit{Journal of Computational Physics}.
+
+\bibitem{sirignano}
+Sirignano, J., and Spiliopoulos, K. (2018).
+DGM: A deep learning algorithm for solving partial differential equations.
+\textit{Journal of Computational Physics}.
+
+\bibitem{han}
+Han, J., Jentzen, A., and E, W. (2018).
+Solving high-dimensional partial differential equations using deep learning.
+\textit{Proceedings of the National Academy of Sciences}.
+
+\bibitem{karniadakis}
+Karniadakis, G. E., Kevrekidis, I. G., Lu, L., Perdikaris, P., Wang, S., and Yang, L. (2021).
+Physics-informed machine learning.
+\textit{Nature Reviews Physics}.
+
+\bibitem{rufwang}
+Ruf, J., and Wang, W. (2020).
+Neural networks for option pricing and hedging: a literature review.
+\textit{Journal of Computational Finance}.
+
+\bibitem{glasserman}
+Glasserman, P. (2003).
+\textit{Monte Carlo Methods in Financial Engineering}.
+Springer.
+
+\bibitem{hull}
+Hull, J. C. (2017).
+\textit{Options, Futures, and Other Derivatives}.
+Pearson.
+
+\end{thebibliography}
+
+\end{document}
