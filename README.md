@@ -27,7 +27,7 @@ This explains why **residual heatmaps and error heatmaps exhibit similar geometr
 
 ## 📊 Example Result
 
-*(Add your best heatmap here — strongly recommended)*
+[![Error Heatmap](paper/figures/improved_error_heatmap.png)](paper/figures/improved_error_heatmap.png)
 
 ```markdown
 ![Error Heatmap](paper/figures/improved_error_heatmap.png)
