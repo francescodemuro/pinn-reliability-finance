@@ -1,3 +1,7 @@
+
+![Python](https://img.shields.io/badge/python-3.10-blue)
+![Status](https://img.shields.io/badge/status-research-green)
+
 # When Low PINN Loss Misleads: Reliability Diagnostics for Option Pricing PDEs
 
 This repository contains the implementation and paper for a study on the **reliability of Physics-Informed Neural Networks (PINNs)** applied to option pricing.
